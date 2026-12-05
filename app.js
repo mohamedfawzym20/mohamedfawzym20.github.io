@@ -10,7 +10,7 @@
   var total = 0;
   var low = 0;
 
-  var state = { query: '', open: null, limit: PAGE_SIZE };
+  var state = { query: '', open: null, limit: PAGE_SIZE, shared: false };
 
   var $ = function (id) { return document.getElementById(id); };
 
@@ -101,6 +101,64 @@
     });
   }
 
+  var STOP = ('the a an of is are was were be been being in on at to for with and or not no ' +
+    'which what who whom whose when where why how this that these those it its their his her ' +
+    'following statement statements correct incorrect true false regarding during after before ' +
+    'about into from by as may can could should would will shall do does did has have had ' +
+    'than then there here all any some such only also more most other another each both ' +
+    'you your he she they we i patient patients case cases').split(' ');
+
+  var STOP_SET = {};
+  for (var si = 0; si < STOP.length; si++) STOP_SET[STOP[si]] = true;
+
+  function normWords(text) {
+    return (text || '').toLowerCase().split(/[^a-z0-9]+/).filter(function (x) { return x.length > 2; });
+  }
+
+  // Used only when the strict search finds nothing: rank questions by how many
+  // words of the query they contain, ignoring filler words.
+  function relaxedResults() {
+    var all = normWords(state.query);
+    if (all.length === 0) return [];
+    var content = all.filter(function (x) { return !STOP_SET[x]; });
+    var use = content.length ? content : all;
+    var scored = [];
+    for (var i = 0; i < index.length; i++) {
+      var d = index[i];
+      var hit = 0;
+      for (var j = 0; j < use.length; j++) {
+        if (d.h.indexOf(use[j]) !== -1) hit++;
+      }
+      if (hit > 0) scored.push({ d: d, n: hit });
+    }
+    if (scored.length === 0) return [];
+    scored.sort(function (a, b) { return b.n - a.n; });
+    var best = scored[0].n;
+    var need = Math.max(1, Math.ceil(use.length * 0.34));
+    if (best < need) return [];
+    var out = [];
+    var k;
+    for (k = 0; k < scored.length; k++) {
+      if (scored[k].n < best) break;
+      out.push(scored[k].d);
+    }
+    for (k = 0; k < scored.length && out.length < 12; k++) {
+      if (scored[k].n === best - 1) out.push(scored[k].d);
+    }
+    return out;
+  }
+
+  function setNote(message) {
+    var note = $('shareNote');
+    if (!note) return;
+    if (message) {
+      note.textContent = message;
+      note.hidden = false;
+    } else {
+      note.hidden = true;
+    }
+  }
+
   function renderSearch() {
     var w = words();
     var searchBox = $('results');
@@ -115,9 +173,17 @@
     }
 
     var found = results();
+    var loose = false;
+    if (found.length === 0) {
+      found = relaxedResults();
+      loose = found.length > 0;
+    }
+
     sectionsBox.hidden = true;
     searchBox.hidden = false;
-    $('count').textContent = found.length + ' of ' + total + ' questions match';
+    $('count').textContent = loose
+      ? 'No exact match · ' + found.length + ' closest questions'
+      : found.length + ' of ' + total + ' questions match';
 
     var cards = $('cards');
     cards.textContent = '';
@@ -130,10 +196,47 @@
 
     moreBtn.hidden = found.length <= state.limit;
     noMatch.hidden = found.length !== 0;
+
+    if (state.shared) {
+      if (found.length === 0) {
+        setNote('مفيش سؤال مطابق. علّم على السؤال تاني، أو اكتب كلمة منه هنا.');
+      } else if (loose) {
+        setNote('مفيش تطابق كامل. دي أقرب أسئلة، راجعها.');
+      } else {
+        setNote('الإجابة تحت.');
+      }
+    }
   }
 
   function render() {
     renderSearch();
+  }
+
+  function sharedText() {
+    var params;
+    try { params = new URLSearchParams(location.search); } catch (err) { return null; }
+    var raw = (params.get('q') || params.get('text') || params.get('title') || '').trim();
+    if (!raw) return '';
+    raw = raw.replace(/https?:\/\/\S+/gi, ' ').replace(/\s+/g, ' ').trim();
+    if (raw.length > 500) raw = raw.slice(0, 500);
+    return raw;
+  }
+
+  function applyShare() {
+    if (!/[?&](share=1|q=|text=|title=)/.test(location.search)) return;
+    state.shared = true;
+    var text = sharedText();
+    var input = $('q');
+    if (!text) {
+      setNote('المشاركة مفيهاش نص سؤال. علّم على السؤال وانشره تاني، أو اكتب كلمة هنا.');
+      if (input) input.focus();
+      return;
+    }
+    if (input) input.value = text;
+    state.query = text;
+    state.limit = PAGE_SIZE;
+    render();
+    window.scrollTo(0, 0);
   }
 
   function init(raw) {
@@ -170,6 +273,13 @@
 
     renderSections();
     render();
+    applyShare();
+  }
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('./sw.js').catch(function () {});
+    });
   }
 
   var xhr = new XMLHttpRequest();
