@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Incision Answer Overlay
 // @namespace    incision-answer-overlay
-// @version      2.0.0
+// @version      2.0.1
 // @description  Reads the question on screen at Incision Academy and shows the matching answer from the recorded answer set.
 // @updateURL    https://mohamedfawzym20.github.io/incision-overlay.user.js
 // @downloadURL  https://mohamedfawzym20.github.io/incision-overlay.user.js
@@ -65,6 +65,7 @@
   }
 
   var SHORT = [];
+  var GENERIC = [];
 
   function buildIndex(data) {
     var dedupe = Object.create(null);
@@ -84,14 +85,20 @@
           seq.push(w);
           if (!seen[w]) { seen[w] = 1; words.push(w); }
         }
-        if (!words.length) continue;
         var norm = all.join(' ');
+        if (!words.length && norm.length < 20) continue;
         var ansN = optNorm(q.a);
         var dk = norm + '||' + ansN;
         if (dedupe[dk]) continue;
         dedupe[dk] = 1;
         var id = Q.length;
         Q.push({ q: q.q, a: q.a, s: q.s, f: q.f, u: q.u, sec: sec.name, words: words, seq: seq, norm: norm, ansN: ansN });
+        if (!words.length) {
+          var sw = toks(sec.name).filter(function (x) { return x.length >= 5; });
+          Q[id].secWords = sw;
+          GENERIC.push(id);
+          continue;
+        }
         if (words.length < 4) {
           if (norm.length >= 10) SHORT.push(id);
           continue;
@@ -210,6 +217,21 @@
       if (pageStr.indexOf(' ' + sq.norm + ' ') < 0) continue;
       if (!ansOn(sq)) continue;
       cands.push({ id: sid, cov: 1, phrase: true, n: sq.words.length, ao: true, score: 1.5 });
+    }
+
+    // generic stems ("Which of the following statements is/are correct?"): need the exact stem,
+    // the recorded answer visible, and the test/section name visible on the page
+    for (var gi = 0; gi < GENERIC.length; gi++) {
+      var gid = GENERIC[gi];
+      var gq = Q[gid];
+      if (pageStr.indexOf(' ' + gq.norm + ' ') < 0) continue;
+      if (!ansOn(gq)) continue;
+      var sw = gq.secWords;
+      if (!sw.length) continue;
+      var hit = 0;
+      for (var x = 0; x < sw.length; x++) if (pageSet.has(sw[x])) hit++;
+      if (hit < Math.min(2, sw.length)) continue;
+      cands.push({ id: gid, cov: 1, phrase: true, n: 0, ao: true, score: 1.2 });
     }
 
     if (!cands.length) return [];
