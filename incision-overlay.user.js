@@ -1,8 +1,10 @@
 // ==UserScript==
 // @name         Incision Answer Overlay
 // @namespace    incision-answer-overlay
-// @version      1.1.0
+// @version      2.0.0
 // @description  Reads the question on screen at Incision Academy and shows the matching answer from the recorded answer set.
+// @updateURL    https://mohamedfawzym20.github.io/incision-overlay.user.js
+// @downloadURL  https://mohamedfawzym20.github.io/incision-overlay.user.js
 // @match        https://academy.incision.care/*
 // @match        https://*.incision.care/*
 // @run-at       document-idle
@@ -35,28 +37,65 @@
 
   // ---------- text handling ----------
 
-  function toks(s) {
-    return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(' ').filter(Boolean);
+  function normTok(w) {
+    // OCR often reads Roman numerals I / II / III as |, l, Il, Ill
+    if (w.length <= 4 && /^[il1]+$/.test(w) && /[il]/.test(w)) return w.replace(/[l1]/g, 'i');
+    return w;
   }
 
+  function toks(s) {
+    return String(s || '').toLowerCase().replace(/\|/g, ' i ').replace(/[^a-z0-9]+/g, ' ')
+      .trim().split(' ').filter(Boolean).map(normTok);
+  }
+
+  function isContent(w) {
+    return !STOP.has(w) && (w.length >= 3 || /^[0-9]+$/.test(w));
+  }
+
+  function optNorm(s) {
+    var t = String(s || '').replace(/^[\\s_)\\]\\.:\\-|]+/, '')
+      .replace(/^\\s*[\\(\\[]?[a-e1-9][\\)\\].:\\-]\\s+/i, '');
+    return toks(t).join(' ');
+  }
+
+  function isJunk(q) {
+    var a = String(q.a || '').toLowerCase();
+    var t = String(q.q || '').toLowerCase();
+    return a.indexOf('answer not read') === 0 || t.indexOf('question text not read') >= 0 || !a.trim();
+  }
+
+  var SHORT = [];
+
   function buildIndex(data) {
+    var dedupe = Object.create(null);
     for (var si = 0; si < data.length; si++) {
       var sec = data[si];
       if (!sec || !sec.qs) continue;
       for (var qi = 0; qi < sec.qs.length; qi++) {
         var q = sec.qs[qi];
-        if (!q || !q.q) continue;
+        if (!q || !q.q || isJunk(q)) continue;
+        var all = toks(q.q);
         var seen = Object.create(null);
         var words = [];
-        var t = toks(q.q);
-        for (var i = 0; i < t.length; i++) {
-          var w = t[i];
-          if (w.length < 3 || STOP.has(w) || seen[w]) continue;
-          seen[w] = 1;
-          words.push(w);
+        var seq = [];
+        for (var i = 0; i < all.length; i++) {
+          var w = all[i];
+          if (!isContent(w)) continue;
+          seq.push(w);
+          if (!seen[w]) { seen[w] = 1; words.push(w); }
         }
+        if (!words.length) continue;
+        var norm = all.join(' ');
+        var ansN = optNorm(q.a);
+        var dk = norm + '||' + ansN;
+        if (dedupe[dk]) continue;
+        dedupe[dk] = 1;
         var id = Q.length;
-        Q.push({ q: q.q, a: q.a, s: q.s, f: q.f, u: q.u, sec: sec.name, words: words });
+        Q.push({ q: q.q, a: q.a, s: q.s, f: q.f, u: q.u, sec: sec.name, words: words, seq: seq, norm: norm, ansN: ansN });
+        if (words.length < 4) {
+          if (norm.length >= 10) SHORT.push(id);
+          continue;
+        }
         for (var j = 0; j < words.length; j++) {
           var arr = post.get(words[j]);
           if (!arr) { arr = []; post.set(words[j], arr); }
@@ -66,7 +105,18 @@
     }
   }
 
-  function visibleText() {
+  function lev1(a, b) {
+    var la = a.length, lb = b.length;
+    if (Math.abs(la - lb) > 1) return false;
+    var i = 0;
+    while (i < la && i < lb && a.charCodeAt(i) === b.charCodeAt(i)) i++;
+    if (i === la && i === lb) return true;
+    if (la === lb) return a.slice(i + 1) === b.slice(i + 1);
+    if (la > lb) return a.slice(i + 1) === b.slice(i);
+    return b.slice(i + 1) === a.slice(i);
+  }
+
+  function pageText(onlyVisible) {
     var h = window.innerHeight || 800;
     var out = [];
     var count = 0;
@@ -74,80 +124,140 @@
     if (!body) return '';
     var walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, null);
     var n;
-    while ((n = walker.nextNode()) && count < 4000) {
+    while ((n = walker.nextNode()) && count < 30000) {
       var s = n.nodeValue;
       if (!s || s.length < 2) continue;
       var el = n.parentElement;
       if (!el) continue;
       var tag = el.tagName;
-      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') continue;
+      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'TEXTAREA') continue;
+      if (el.closest && el.closest('#incision-overlay-host')) continue;
       var r = el.getBoundingClientRect();
-      if (!r.width || !r.height) continue;
-      if (r.bottom < -30 || r.top > h + 30) continue;
+      if (!r.width || !r.height) continue; // display:none or collapsed
+      if (onlyVisible && (r.bottom < -30 || r.top > h + 30)) continue;
       out.push(s);
       count++;
     }
-    if (count === 0) return (body.innerText || '').slice(0, 20000);
+    if (count === 0) return (body.textContent || '').slice(0, 40000);
     return out.join(' ');
   }
 
   function matchText(pageText) {
     var pt = toks(pageText);
-    if (pt.length < 4) return [];
+    if (pt.length < 3) return [];
     var pageSet = new Set(pt);
-    var ptc = pt.filter(function (w) { return !STOP.has(w); });
-    var grams = new Set();
-    for (var i = 0; i + 5 <= ptc.length; i++) {
-      grams.add(ptc[i] + ' ' + ptc[i + 1] + ' ' + ptc[i + 2] + ' ' + ptc[i + 3] + ' ' + ptc[i + 4]);
+    var pageStr = ' ' + pt.join(' ') + ' ';
+    var ptc = pt.filter(isContent);
+    var gramsByLen = {};
+    function gramsOf(k) {
+      if (gramsByLen[k]) return gramsByLen[k];
+      var g = new Set();
+      for (var i = 0; i + k <= ptc.length; i++) g.add(ptc.slice(i, i + k).join(' '));
+      gramsByLen[k] = g;
+      return g;
     }
+    var byLen = {};
+    pageSet.forEach(function (w) { if (w.length >= 5) (byLen[w.length] = byLen[w.length] || []).push(w); });
+    function fuzzyHas(w) {
+      if (w.length < 5) return false;
+      for (var d = -1; d <= 1; d++) {
+        var arr = byLen[w.length + d];
+        if (!arr) continue;
+        for (var i = 0; i < arr.length; i++) if (lev1(w, arr[i])) return true;
+      }
+      return false;
+    }
+    function ansOn(q) {
+      return q.ansN.length >= 3 && pageStr.indexOf(' ' + q.ansN + ' ') >= 0;
+    }
+
+    var cands = [];
+
+    // long questions: word coverage with typo tolerance
     var scores = new Map();
     pageSet.forEach(function (w) {
       var arr = post.get(w);
       if (!arr) return;
-      for (var k = 0; k < arr.length; k++) {
-        var id = arr[k];
-        scores.set(id, (scores.get(id) || 0) + 1);
-      }
+      for (var k = 0; k < arr.length; k++) scores.set(arr[k], (scores.get(arr[k]) || 0) + 1);
     });
-    var cands = [];
     scores.forEach(function (c, id) {
       var q = Q[id];
       var n = q.words.length;
-      if (n < 4) return;
-      var cov = c / n;
-      if (cov < 0.7) return;
-      if (c < Math.min(6, n)) return;
+      if (c / n < 0.5) return;
+      var cf = c;
+      if (c < n) {
+        for (var i = 0; i < q.words.length; i++) {
+          if (!pageSet.has(q.words[i]) && fuzzyHas(q.words[i])) cf++;
+        }
+      }
+      var cov = cf / n;
+      if (cov < 0.75 || cf < Math.min(5, n)) return;
+      var pl = Math.min(5, n);
+      var grams = gramsOf(pl);
       var phrase = false;
-      for (var i = 0; i + 5 <= q.words.length; i++) {
-        if (grams.has(q.words.slice(i, i + 5).join(' '))) { phrase = true; break; }
+      for (var i = 0; i + pl <= q.seq.length; i++) {
+        if (grams.has(q.seq.slice(i, i + pl).join(' '))) { phrase = true; break; }
       }
       if (!phrase && cov < 0.9) return;
-      cands.push({ id: id, cov: cov, c: c, phrase: phrase, n: n });
+      var ao = ansOn(q);
+      cands.push({ id: id, cov: cov, phrase: phrase, n: n, ao: ao, score: cov + (phrase ? 0.2 : 0) + (ao ? 0.3 : 0) });
     });
+
+    // short questions: exact phrase on the page AND the recorded answer visible as an option
+    for (var si = 0; si < SHORT.length; si++) {
+      var sid = SHORT[si];
+      var sq = Q[sid];
+      if (pageStr.indexOf(' ' + sq.norm + ' ') < 0) continue;
+      if (!ansOn(sq)) continue;
+      cands.push({ id: sid, cov: 1, phrase: true, n: sq.words.length, ao: true, score: 1.5 });
+    }
+
+    if (!cands.length) return [];
     cands.sort(function (a, b) {
-      if (a.phrase !== b.phrase) return a.phrase ? -1 : 1;
-      if (b.cov !== a.cov) return b.cov - a.cov;
-      if (b.c !== a.c) return b.c - a.c;
+      if (b.score !== a.score) return b.score - a.score;
       return b.n - a.n;
     });
-    return cands.slice(0, 4);
+    var top = cands[0];
+    var tied = cands.filter(function (c) { return c.score >= top.score - 0.06; });
+    var distinct = Object.create(null), nd = 0;
+    tied.forEach(function (c) { var k = Q[c.id].ansN; if (!distinct[k]) { distinct[k] = 1; nd++; } });
+    var ambiguous = false;
+    if (nd > 1) {
+      var withAns = tied.filter(function (c) { return c.ao; });
+      var d2 = Object.create(null), n2 = 0;
+      withAns.forEach(function (c) { var k = Q[c.id].ansN; if (!d2[k]) { d2[k] = 1; n2++; } });
+      if (n2 === 1) {
+        var key = Q[withAns[0].id].ansN;
+        cands = withAns.concat(cands.filter(function (c) { return withAns.indexOf(c) < 0; }));
+        top = cands[0];
+        void key;
+      } else {
+        ambiguous = true;
+      }
+    }
+    var out = cands.slice(0, 4);
+    out.ambiguous = ambiguous;
+    return out;
   }
 
   // ---------- option highlight ----------
-
-  function optNorm(s) {
-    return String(s || '')
-      .toLowerCase()
-      .replace(/^\s*[\(\[]?[a-e1-9][\)\].:\-]\s*/, '')
-      .replace(/[^a-z0-9]+/g, ' ')
-      .trim();
-  }
 
   function clearHighlights() {
     for (var i = 0; i < highlighted.length; i++) {
       try { highlighted[i].style.outline = ''; highlighted[i].style.outlineOffset = ''; } catch (e) {}
     }
     highlighted = [];
+  }
+
+  function sameOpt(a, b) {
+    if (a === b) return true;
+    var ta = a.split(' '), tb = b.split(' ');
+    if (ta.length < 2 || tb.length < 2) return false;
+    var sa = new Set(ta), inter = 0;
+    var sb = new Set(tb);
+    sa.forEach(function (w) { if (sb.has(w)) inter++; });
+    var uni = sa.size + sb.size - inter;
+    return inter / uni >= 0.8;
   }
 
   function highlightAnswer(ans) {
@@ -160,13 +270,12 @@
       var el = els[i];
       var t = el.textContent;
       if (!t || t.length > 200) continue;
-      if (optNorm(t) !== target) continue;
+      if (!sameOpt(optNorm(t), target)) continue;
       var r = el.getBoundingClientRect();
       if (!r.width || !r.height) continue;
       raw.push(el);
       if (raw.length > 12) return;
     }
-    // keep only the deepest elements (drop any that contain another hit)
     var hits = raw.filter(function (el) {
       for (var k = 0; k < raw.length; k++) {
         if (raw[k] !== el && el.contains(raw[k])) return false;
@@ -291,6 +400,24 @@
 
   function paint(res) {
     var top = Q[res[0].id];
+    if (res.ambiguous) {
+      var seenA = Object.create(null), lines = [];
+      res.forEach(function (r) {
+        var qq = Q[r.id];
+        if (seenA[qq.ansN]) return;
+        seenA[qq.ansN] = 1;
+        lines.push('• ' + String(qq.a || '').replace(/^[_\s)]+/, ''));
+      });
+      ansEl.textContent = lines.join('\n');
+      qEl.textContent = top.q;
+      metaEl.textContent = top.sec;
+      badgeEl.textContent = 'مش متأكد';
+      badgeEl.className = 'badge low';
+      warnEl.hidden = false;
+      warnEl.textContent = 'لقيت أكتر من سؤال شبه بعض وإجاباتهم مختلفة. شوف الاختيارات قدامك واختار الأنسب.';
+      altEl.hidden = true;
+      return;
+    }
     ansEl.textContent = String(top.a || '').replace(/^[_\s]+/, '') || '(no answer recorded)';
     qEl.textContent = top.q;
     metaEl.textContent = top.sec + (res[0].phrase ? '' : ' · ' + Math.round(res[0].cov * 100) + '%');
@@ -332,19 +459,23 @@
     }
     fab.className = 'fab ok';
     if (!muted) { openPanel(); paint(res); } else { fab.hidden = false; }
-    highlightAnswer(Q[res[0].id].a);
+    if (res.ambiguous) clearHighlights(); else highlightAnswer(Q[res[0].id].a);
   }
 
   // ---------- loop ----------
 
   function tick() {
     if (!ready || !enabled) return;
-    var txt = visibleText();
+    var txt = pageText(false);
     if (!txt || txt.length < 20) return;
-    var key = txt.length + '|' + txt.slice(0, 160) + '|' + txt.slice(-160);
+    var key = txt.length + '|' + txt.slice(0, 160) + '|' + txt.slice(-160) + '|' + (muted ? 1 : 0);
     if (key === lastKey) return;
     lastKey = key;
     var res = matchText(txt);
+    if (!res.length) {
+      var vt = pageText(true);
+      if (vt && vt !== txt) res = matchText(vt);
+    }
     render(res);
   }
 
@@ -398,6 +529,11 @@
         else { fab.hidden = false; lastKey = ''; schedule(); }
       });
     }
+  }
+
+  if (typeof window !== 'undefined' && window.__INCISION_TEST__) {
+    window.__incisionOverlay = { buildIndex: buildIndex, matchText: matchText, Q: Q, setReady: function () { ready = true; } };
+    return;
   }
 
   if (document.readyState === 'loading') {
