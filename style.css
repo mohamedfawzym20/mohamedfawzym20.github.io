@@ -229,3 +229,15 @@ body {
   font-size: 12px;
   line-height: 20px;
 }
+
+.share-note {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--soft-bg);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 22px;
+  direction: rtl;
+  text-align: right;
+}
