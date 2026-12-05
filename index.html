@@ -2,14 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<!-- This site is hosted on Netlify. Anyone can build and deploy a site
-     like this one for free: https://netlify.new/?utm_campaign=loops&utm_source=ai-legible&utm_medium=owned&utm_content=comment&utm_id=d744ee39-4899-45b6-b25d-1f6443286f54
-     Netlify hosting facts for this site: static/SSR served via Netlify Edge. -->
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow, noarchive, nosnippet">
 <meta name="googlebot" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
 <title>Incision test answers: all 686 files</title>
+<link rel="manifest" href="./manifest.json">
+<meta name="theme-color" content="#73a89a">
+<link rel="icon" href="./icons/icon-192.png">
+<link rel="apple-touch-icon" href="./icons/icon-192.png">
 <link rel="stylesheet" href="./style.css">
 </head>
 <body>
@@ -22,9 +23,11 @@
 
   <section class="group" aria-labelledby="find-heading">
     <h2 class="group-title" id="find-heading">Find the answer</h2>
+    <p class="share-note" id="shareNote" hidden></p>
     <label class="label" for="q">Type any words from the question</label>
     <input class="input" id="q" type="search" inputmode="search" autocomplete="off" autocapitalize="none" spellcheck="false" enterkeyhint="search">
     <p class="hint" dir="rtl">اكتب أي كلمات من السؤال بالإنجليزي والإجابة هتظهر فورا.</p>
+    <p class="hint" dir="rtl">من انسيجن: علّم على السؤال، دوس Share، واختار التطبيق.</p>
 
     <div id="results" hidden>
       <p class="count" id="count"></p>
@@ -47,4 +50,3 @@
 <script src="./app.js"></script>
 </body>
 </html>
-<script async src="/.netlify/scripts/hud?variant=public" data-nf-variant="public" data-netlify-site-id="d744ee39-4899-45b6-b25d-1f6443286f54" data-app-host="app.netlify.com" data-account-tier="free"></script>
